@@ -1,0 +1,932 @@
+\ExplSyntaxOn
+
+%% State collections for fake row and column boundaries
+\clist_new:N \g__fake_row_clist
+\clist_new:N \g__fake_col_clist
+
+\seq_new:N \l__fake_r_bounds_seq
+\seq_new:N \l__fake_c_bounds_seq
+
+\int_new:N \l__fake_r_start_int
+\int_new:N \l__fake_r_end_int
+\int_new:N \l__fake_c_start_int
+\int_new:N \l__fake_c_end_int
+\int_new:N \l__fake_slot_int
+\int_new:N \l__fake_bnd_int
+\clist_new:N \l__fake_hcovfst_clist
+\clist_new:N \l__fake_hcovsnd_clist
+\clist_new:N \l__fake_vcovfst_clist
+\clist_new:N \l__fake_vcovsnd_clist
+\clist_new:N \l__fake_huse_clist
+\clist_new:N \l__fake_vuse_clist
+\clist_new:N \l__fake_hadj_clist
+\clist_new:N \l__fake_vadj_clist
+\clist_new:N \l__fake_hbase_clist
+\clist_new:N \l__fake_vbase_clist
+\clist_new:N \l__fake_hrem_clist
+\clist_new:N \l__fake_vrem_clist
+\clist_new:N \l__fake_hsnap_clist
+\clist_new:N \l__fake_vsnap_clist
+\prop_new:N \l__fake_hsnap_prop
+\prop_new:N \l__fake_vsnap_prop
+\tl_new:N \l__fake_key_tl
+\tl_new:N \l__fake_val_tl
+\tl_new:N \l__fake_hreffst_tl
+\tl_new:N \l__fake_hrefsnd_tl
+\tl_new:N \l__fake_vreffst_tl
+\tl_new:N \l__fake_vrefsnd_tl
+\tl_new:N \l__fake_vw_tl
+\tl_new:N \l__fake_hopts_tl
+\tl_new:N \l__fake_vopts_tl
+\tl_new:N \l__fake_use_tl
+\tl_new:N \l__fake_probe_tl
+\tl_new:N \l__fake_probe_wd_tl
+\tl_new:N \l__fake_probe_dash_tl
+\tl_new:N \l__fake_probe_fg_tl
+\tl_new:N \l__fake_range_tl
+\int_new:N \l__fake_rs_int
+\int_new:N \l__fake_rlast_int
+\int_new:N \l__fake_runstart_int
+\int_new:N \l__fake_runend_int
+\bool_new:N \l__fake_hcovered_bool
+\bool_new:N \l__fake_vcovered_bool
+\bool_new:N \l__fake_vw_done_bool
+\bool_new:N \l__fake_anyrun_bool
+\bool_new:N \l__fake_lineless_bool
+\bool_new:N \l__fake_slotempty_bool
+\tl_new:N \l__fake_sep_tl
+\tl_new:N \l__fake_pos_tl
+\tl_new:N \l__fake_h_opt_tl
+\tl_new:N \g__fake_sep_tl
+
+%% Parse child indices with tabularray's built-in parser
+%% (supports single values, comma lists, X-Y ranges, X/Y/Z indexers, and -)
+%% #1: tl variable holding the spec text; #2: total (value of Z); #3: target clist
+%% NOTE: #1 must be passed expanded (via \exp_args:NV below); feeding the
+%% unexpanded control sequence makes child_parse's head-token checks fail
+%% silently and yields an empty list.
+\cs_new_protected:Npn \__fake_parse:nnN #1 #2 #3
+  {
+    \clist_clear:N #3
+    \exp_args:NV \__tblr_child_parse:ne #1 {#2}
+    \__tblr_child_map_inline:n
+      { \clist_put_right:Nn #3 {##1} }
+  }
+
+%% =====================================================================
+%% User-coverage snapshot
+%% =====================================================================
+%% A boundary is "covered" iff the line specs wrote at least one entry
+%% there; @dash is the reliable marker because \tblr_set_hline/vline
+%% always writes it (dash = solid is the forced default), while wd/fg
+%% are written only when the user sets them. text = {} (explicit line
+%% removal) writes nothing and therefore counts as not covered.
+%% Spec key layout (both orientations use [row index][column index]):
+%%   hline entries are [boundary][column](stroke),
+%%   vline entries are [row][boundary](stroke)
+%% (tabularray.sty, \__tblr_set_hline_option:nnn and
+%% \__tblr_set_vline_cmd:n).
+%%
+%% All slot decisions (own slot vs pair-completion fallback) read the
+%% FROZEN user coverage recorded at emission start, never the live
+%% spec: the engine's own writes must not flip later decisions.
+%% Snapshot props map the key "<boundary>/<slot>" to the comma list of
+%% covered cells.
+
+\cs_new_protected:Npn \__fake_hsnap_slot:nn #1 #2
+  {
+    \clist_clear:N \l__fake_hsnap_clist
+    \int_step_inline:nn { \int_use:c { c@colcount } }
+      {
+        \tl_set:Ne \l__fake_probe_tl
+          { \__tblr_spec_item:ne { hline } { [#1][##1](#2) / @dash } }
+        \tl_if_empty:NF \l__fake_probe_tl
+          { \clist_put_right:Nn \l__fake_hsnap_clist {##1} }
+      }
+    \clist_if_empty:NF \l__fake_hsnap_clist
+      {
+        \tl_set:Ne \l__fake_val_tl { \clist_use:Nn \l__fake_hsnap_clist { , } }
+        \prop_put:NnV \l__fake_hsnap_prop { #1 / #2 } \l__fake_val_tl
+      }
+  }
+
+\cs_new_protected:Npn \__fake_vsnap_slot:nn #1 #2
+  {
+    \clist_clear:N \l__fake_vsnap_clist
+    \int_step_inline:nn { \int_use:c { c@rowcount } }
+      {
+        \tl_set:Ne \l__fake_probe_tl
+          { \__tblr_spec_item:ne { vline } { [##1][#1](#2) / @dash } }
+        \tl_if_empty:NF \l__fake_probe_tl
+          { \clist_put_right:Nn \l__fake_vsnap_clist {##1} }
+      }
+    \clist_if_empty:NF \l__fake_vsnap_clist
+      {
+        \tl_set:Ne \l__fake_val_tl { \clist_use:Nn \l__fake_vsnap_clist { , } }
+        \prop_put:NnV \l__fake_vsnap_prop { #1 / #2 } \l__fake_val_tl
+      }
+  }
+
+%% Load both snapshot slots of one hline boundary into the coverage
+%% clists and first-entry key stems
+\cs_new_protected:Npn \__fake_hload:n #1
+  {
+    \clist_clear:N \l__fake_hcovfst_clist
+    \clist_clear:N \l__fake_hcovsnd_clist
+    \tl_clear:N \l__fake_hreffst_tl
+    \tl_clear:N \l__fake_hrefsnd_tl
+    \tl_set:Ne \l__fake_key_tl { #1 / 1 }
+    \tl_set:Ne \l__fake_val_tl
+      { \prop_item:NV \l__fake_hsnap_prop \l__fake_key_tl }
+    \tl_if_empty:NF \l__fake_val_tl
+      { \clist_set:NV \l__fake_hcovfst_clist \l__fake_val_tl }
+    \tl_set:Ne \l__fake_key_tl { #1 / 2 }
+    \tl_set:Ne \l__fake_val_tl
+      { \prop_item:NV \l__fake_hsnap_prop \l__fake_key_tl }
+    \tl_if_empty:NF \l__fake_val_tl
+      { \clist_set:NV \l__fake_hcovsnd_clist \l__fake_val_tl }
+    %% Style reference: first cell of the slot whose live entry carries
+    %% a width that is not exactly zero; an empty width (default rule width)
+%% is a valid reference. Entries the engine has just overwritten with
+    %% wd = 0pt (lineless suppression) must not leak their width into
+    %% later pair-completion emissions.
+    \clist_map_inline:Nn \l__fake_hcovfst_clist
+      {
+        \tl_if_empty:NT \l__fake_hreffst_tl
+          {
+            \tl_set:Ne \l__fake_val_tl
+              { \__tblr_spec_item:ne { hline } { [#1][##1](1) / wd } }
+            \str_if_eq:eeF { \l__fake_val_tl } { 0.0pt }
+              {
+                \str_if_eq:eeF { \l__fake_val_tl } { 0pt }
+                  { \tl_set:Ne \l__fake_hreffst_tl { [#1][##1](1) } }
+              }
+          }
+      }
+    \clist_map_inline:Nn \l__fake_hcovsnd_clist
+      {
+        \tl_if_empty:NT \l__fake_hrefsnd_tl
+          {
+            \tl_set:Ne \l__fake_val_tl
+              { \__tblr_spec_item:ne { hline } { [#1][##1](2) / wd } }
+            \str_if_eq:eeF { \l__fake_val_tl } { 0.0pt }
+              {
+                \str_if_eq:eeF { \l__fake_val_tl } { 0pt }
+                  { \tl_set:Ne \l__fake_hrefsnd_tl { [#1][##1](2) } }
+              }
+          }
+      }
+  }
+
+%% vline counterpart (cells are rows)
+\cs_new_protected:Npn \__fake_vload:n #1
+  {
+    \clist_clear:N \l__fake_vcovfst_clist
+    \clist_clear:N \l__fake_vcovsnd_clist
+    \tl_clear:N \l__fake_vreffst_tl
+    \tl_clear:N \l__fake_vrefsnd_tl
+    \tl_set:Ne \l__fake_key_tl { #1 / 1 }
+    \tl_set:Ne \l__fake_val_tl
+      { \prop_item:NV \l__fake_vsnap_prop \l__fake_key_tl }
+    \tl_if_empty:NF \l__fake_val_tl
+      { \clist_set:NV \l__fake_vcovfst_clist \l__fake_val_tl }
+    \tl_set:Ne \l__fake_key_tl { #1 / 2 }
+    \tl_set:Ne \l__fake_val_tl
+      { \prop_item:NV \l__fake_vsnap_prop \l__fake_key_tl }
+    \tl_if_empty:NF \l__fake_val_tl
+      { \clist_set:NV \l__fake_vcovsnd_clist \l__fake_val_tl }
+    \clist_map_inline:Nn \l__fake_vcovfst_clist
+      {
+        \tl_if_empty:NT \l__fake_vreffst_tl
+          {
+            \tl_set:Ne \l__fake_val_tl
+              { \__tblr_spec_item:ne { vline } { [##1][#1](1) / wd } }
+            \str_if_eq:eeF { \l__fake_val_tl } { 0.0pt }
+              {
+                \str_if_eq:eeF { \l__fake_val_tl } { 0pt }
+                  { \tl_set:Ne \l__fake_vreffst_tl { [##1][#1](1) } }
+              }
+          }
+      }
+    \clist_map_inline:Nn \l__fake_vcovsnd_clist
+      {
+        \tl_if_empty:NT \l__fake_vrefsnd_tl
+          {
+            \tl_set:Ne \l__fake_val_tl
+              { \__tblr_spec_item:ne { vline } { [##1][#1](2) / wd } }
+            \str_if_eq:eeF { \l__fake_val_tl } { 0.0pt }
+              {
+                \str_if_eq:eeF { \l__fake_val_tl } { 0pt }
+                  { \tl_set:Ne \l__fake_vrefsnd_tl { [##1][#1](2) } }
+              }
+          }
+      }
+  }
+
+%% Live slot check (used only by the band-preservation pass): does the
+%% LIVE spec carry any entry of stroke #2 at boundary #1?
+\cs_new_protected:Npn \__fake_hslot_live_empty:nn #1 #2
+  {
+    \bool_set_true:N \l__fake_slotempty_bool
+    \int_step_inline:nn { \int_use:c { c@colcount } }
+      {
+        \tl_set:Ne \l__fake_probe_tl
+          { \__tblr_spec_item:ne { hline } { [#1][##1](#2) / @dash } }
+        \tl_if_empty:NF \l__fake_probe_tl
+          { \bool_set_false:N \l__fake_slotempty_bool }
+      }
+  }
+
+\cs_new_protected:Npn \__fake_vslot_live_empty:nn #1 #2
+  {
+    \bool_set_true:N \l__fake_slotempty_bool
+    \int_step_inline:nn { \int_use:c { c@rowcount } }
+      {
+        \tl_set:Ne \l__fake_probe_tl
+          { \__tblr_spec_item:ne { vline } { [##1][#1](#2) / @dash } }
+        \tl_if_empty:NF \l__fake_probe_tl
+          { \bool_set_false:N \l__fake_slotempty_bool }
+      }
+  }
+
+%% =====================================================================
+%% Style probing
+%% =====================================================================
+%% Read the raw style fields of one spec entry key stem
+\cs_new_protected:Npn \__fake_read_style:nn #1 #2
+  {
+    \tl_set:Ne \l__fake_probe_wd_tl
+      { \__tblr_spec_item:ne {#1} { #2 / wd } }
+    \tl_set:Ne \l__fake_probe_dash_tl
+      { \__tblr_spec_item:ne {#1} { #2 / @dash } }
+    \tl_set:Ne \l__fake_probe_fg_tl
+      { \__tblr_spec_item:ne {#1} { #2 / fg } }
+  }
+
+%% \__fake_cell_lineless_test:nn {row}{col}
+%% A cell is "lineless" iff neither its top border (hline at row
+%% boundary #1, column #2) nor its left border (vline at column
+%% boundary #2, row #1) is covered by any stroke. Such cells (e.g. the
+%% empty top-left label corner produced by hline{1} = {2-Z} together
+%% with vline{1} = {2-Z}) form a no-line region: gutter strokes
+%% adjacent to them are suppressed (overwritten with zero width).
+\cs_new_protected:Npn \__fake_cell_lineless_test:nn #1 #2
+  {
+    \bool_set_true:N \l__fake_lineless_bool
+    \tl_set:Ne \l__fake_probe_tl
+      { \__tblr_spec_item:ne { hline } { [#1][#2](1) / @dash } }
+    \tl_if_empty:NF \l__fake_probe_tl
+      { \bool_set_false:N \l__fake_lineless_bool }
+    \bool_if:NT \l__fake_lineless_bool
+      {
+        \tl_set:Ne \l__fake_probe_tl
+          { \__tblr_spec_item:ne { hline } { [#1][#2](2) / @dash } }
+        \tl_if_empty:NF \l__fake_probe_tl
+          { \bool_set_false:N \l__fake_lineless_bool }
+      }
+    \bool_if:NT \l__fake_lineless_bool
+      {
+        \tl_set:Ne \l__fake_probe_tl
+          { \__tblr_spec_item:ne { vline } { [#1][#2](1) / @dash } }
+        \tl_if_empty:NF \l__fake_probe_tl
+          { \bool_set_false:N \l__fake_lineless_bool }
+      }
+    \bool_if:NT \l__fake_lineless_bool
+      {
+        \tl_set:Ne \l__fake_probe_tl
+          { \__tblr_spec_item:ne { vline } { [#1][#2](2) / @dash } }
+        \tl_if_empty:NF \l__fake_probe_tl
+          { \bool_set_false:N \l__fake_lineless_bool }
+      }
+  }
+
+%% \__fake_hprobe:nn {boundary}{slot}
+%% Load the frozen snapshot + covered flag (any slot) + build
+%% \l__fake_hopts_tl. The style comes from the preferred slot's first
+%% entry when the USER specified that slot, otherwise from the other
+%% slot (pair completion: stroke 2 inherits stroke 1's style and vice
+%% versa).
+\cs_new_protected:Npn \__fake_hprobe:nn #1 #2
+  {
+    \__fake_hload:n {#1}
+    \bool_set:Nn \l__fake_hcovered_bool
+      {
+        \bool_lazy_or_p:nn
+          { ! \clist_if_empty_p:N \l__fake_hcovfst_clist }
+          { ! \clist_if_empty_p:N \l__fake_hcovsnd_clist }
+      }
+    \bool_if:NT \l__fake_hcovered_bool
+      {
+        \int_compare:nNnTF {#2} = { 2 }
+          {
+            \clist_if_empty:NTF \l__fake_hcovsnd_clist
+              { \__fake_read_style:nn { hline } { \l__fake_hreffst_tl } }
+              { \__fake_read_style:nn { hline } { \l__fake_hrefsnd_tl } }
+          }
+          {
+            \clist_if_empty:NTF \l__fake_hcovfst_clist
+              { \__fake_read_style:nn { hline } { \l__fake_hrefsnd_tl } }
+              { \__fake_read_style:nn { hline } { \l__fake_hreffst_tl } }
+          }
+        \tl_if_head_eq_meaning:VNTF \l__fake_probe_dash_tl \q__tblr_dash
+          { \tl_set:Ne \l__fake_hopts_tl { dash = \tl_tail:N \l__fake_probe_dash_tl } }
+          { \tl_set:Ne \l__fake_hopts_tl { text = \tl_tail:N \l__fake_probe_dash_tl } }
+        \tl_if_empty:NF \l__fake_probe_wd_tl
+          { \tl_put_right:Ne \l__fake_hopts_tl { , \l__fake_probe_wd_tl } }
+        \tl_if_empty:NF \l__fake_probe_fg_tl
+          { \tl_put_right:Ne \l__fake_hopts_tl { , fg = \l__fake_probe_fg_tl } }
+      }
+  }
+
+%% \__fake_vprobe:nn {boundary}{slot}: vline counterpart
+\cs_new_protected:Npn \__fake_vprobe:nn #1 #2
+  {
+    \__fake_vload:n {#1}
+    \bool_set:Nn \l__fake_vcovered_bool
+      {
+        \bool_lazy_or_p:nn
+          { ! \clist_if_empty_p:N \l__fake_vcovfst_clist }
+          { ! \clist_if_empty_p:N \l__fake_vcovsnd_clist }
+      }
+    \bool_if:NT \l__fake_vcovered_bool
+      {
+        \int_compare:nNnTF {#2} = { 2 }
+          {
+            \clist_if_empty:NTF \l__fake_vcovsnd_clist
+              { \__fake_read_style:nn { vline } { \l__fake_vreffst_tl } }
+              { \__fake_read_style:nn { vline } { \l__fake_vrefsnd_tl } }
+          }
+          {
+            \clist_if_empty:NTF \l__fake_vcovfst_clist
+              { \__fake_read_style:nn { vline } { \l__fake_vrefsnd_tl } }
+              { \__fake_read_style:nn { vline } { \l__fake_vreffst_tl } }
+          }
+        \tl_if_head_eq_meaning:VNTF \l__fake_probe_dash_tl \q__tblr_dash
+          { \tl_set:Ne \l__fake_vopts_tl { dash = \tl_tail:N \l__fake_probe_dash_tl } }
+          { \tl_set:Ne \l__fake_vopts_tl { text = \tl_tail:N \l__fake_probe_dash_tl } }
+        \tl_if_empty:NF \l__fake_probe_wd_tl
+          { \tl_put_right:Ne \l__fake_vopts_tl { , \l__fake_probe_wd_tl } }
+        \tl_if_empty:NF \l__fake_probe_fg_tl
+          { \tl_put_right:Ne \l__fake_vopts_tl { , fg = \l__fake_probe_fg_tl } }
+      }
+  }
+
+%% =====================================================================
+%% Span selection, adjacency filtering, intersection, trimming
+%% =====================================================================
+%% Pick the working covered-cell list for a stroke slot: the preferred
+%% slot's list when the user specified that slot, otherwise the other
+%% slot's list (pair completion).
+\cs_new_protected:Npn \__fake_hpick:n #1
+  {
+    \int_compare:nNnTF {#1} = { 2 }
+      {
+        \clist_if_empty:NTF \l__fake_hcovsnd_clist
+          { \clist_set_eq:NN \l__fake_huse_clist \l__fake_hcovfst_clist }
+          { \clist_set_eq:NN \l__fake_huse_clist \l__fake_hcovsnd_clist }
+      }
+      {
+        \clist_if_empty:NTF \l__fake_hcovfst_clist
+          { \clist_set_eq:NN \l__fake_huse_clist \l__fake_hcovsnd_clist }
+          { \clist_set_eq:NN \l__fake_huse_clist \l__fake_hcovfst_clist }
+      }
+  }
+
+\cs_new_protected:Npn \__fake_vpick:n #1
+  {
+    \int_compare:nNnTF {#1} = { 2 }
+      {
+        \clist_if_empty:NTF \l__fake_vcovsnd_clist
+          { \clist_set_eq:NN \l__fake_vuse_clist \l__fake_vcovfst_clist }
+          { \clist_set_eq:NN \l__fake_vuse_clist \l__fake_vcovsnd_clist }
+      }
+      {
+        \clist_if_empty:NTF \l__fake_vcovfst_clist
+          { \clist_set_eq:NN \l__fake_vuse_clist \l__fake_vcovsnd_clist }
+          { \clist_set_eq:NN \l__fake_vuse_clist \l__fake_vcovfst_clist }
+      }
+  }
+
+%% Drop cells adjacent to lineless cells: \__fake_hfilter_adj:n {row}
+%% removes columns c with a lineless cell (row, c) from the horizontal
+%% working list; \__fake_vfilter_adj:n {col} removes rows r with a
+%% lineless cell (r, col) from the vertical working list. Applied only
+%% to gutter strokes (block borders at fake cuts), never to inner
+%% lines or table outer edges.
+\cs_new_protected:Npn \__fake_hfilter_adj:n #1
+  {
+    \clist_clear:N \l__fake_hadj_clist
+    \clist_map_inline:Nn \l__fake_huse_clist
+      {
+        \__fake_cell_lineless_test:nn {#1} {##1}
+        \bool_if:NF \l__fake_lineless_bool
+          { \clist_put_right:Nn \l__fake_hadj_clist {##1} }
+      }
+    \clist_set_eq:NN \l__fake_huse_clist \l__fake_hadj_clist
+  }
+
+\cs_new_protected:Npn \__fake_vfilter_adj:n #1
+  {
+    \clist_clear:N \l__fake_vadj_clist
+    \clist_map_inline:Nn \l__fake_vuse_clist
+      {
+        \__fake_cell_lineless_test:nn {##1} {#1}
+        \bool_if:NF \l__fake_lineless_bool
+          { \clist_put_right:Nn \l__fake_vadj_clist {##1} }
+      }
+    \clist_set_eq:NN \l__fake_vuse_clist \l__fake_vadj_clist
+  }
+
+%% Keep only the cells of the integer span [#1,#2] present in clist
+%% #3. Results: \l__fake_range_tl = compact child-index spec of the
+%% kept cells ("" when empty; consecutive cells merged into a-b),
+%% \l__fake_rs_int / \l__fake_rlast_int = first / last kept cell.
+\cs_new_protected:Npn \__fake_span:nnn #1 #2 #3
+  {
+    \tl_clear:N \l__fake_range_tl
+    \int_zero:N \l__fake_rs_int
+    \int_zero:N \l__fake_rlast_int
+    \int_zero:N \l__fake_runstart_int
+    \int_zero:N \l__fake_runend_int
+    \bool_set_false:N \l__fake_anyrun_bool
+    \int_step_inline:nnnn {#1} {1} {#2}
+      {
+        \clist_if_in:NnT #3 {##1}
+          {
+            \bool_if:NTF \l__fake_anyrun_bool
+              {
+                \int_compare:nNnTF {##1} = { \l__fake_runend_int + 1 }
+                  { \int_set:Nn \l__fake_runend_int {##1} }
+                  {
+                    \__fake_flush_run:
+                    \int_set:Nn \l__fake_runstart_int {##1}
+                    \int_set:Nn \l__fake_runend_int {##1}
+                  }
+              }
+              {
+                \bool_set_true:N \l__fake_anyrun_bool
+                \int_set:Nn \l__fake_runstart_int {##1}
+                \int_set:Nn \l__fake_runend_int {##1}
+                \int_set:Nn \l__fake_rs_int {##1}
+              }
+            \int_set:Nn \l__fake_rlast_int {##1}
+          }
+      }
+    \__fake_flush_run:
+  }
+
+%% Append the current run [runstart, runend] to \l__fake_range_tl
+\cs_new_protected:Npn \__fake_flush_run:
+  {
+    \bool_if:NT \l__fake_anyrun_bool
+      {
+        \tl_if_empty:NF \l__fake_range_tl
+          { \tl_put_right:Nn \l__fake_range_tl { , } }
+        \int_compare:nNnTF { \l__fake_runstart_int } = { \l__fake_runend_int }
+          { \tl_put_right:Ne \l__fake_range_tl { \int_use:N \l__fake_runstart_int } }
+          {
+            \tl_put_right:Ne \l__fake_range_tl
+              { \int_use:N \l__fake_runstart_int - \int_use:N \l__fake_runend_int }
+          }
+      }
+  }
+
+%% Per-cell endpoint trimming: \__fake_hcell_opt:nnn {cell}{c1}{c2}
+%% sets leftpos only on the block's left edge cell (when that edge is
+%% a fake column gutter) and rightpos only on the right edge cell.
+%% Interior cells get NO position key: they keep the default full
+%% extension so adjacent per-column segments overlap across internal
+%% vlines. (tabularray writes leftpos/rightpos to EVERY column of a
+%% multi-column range, which would trim interior seams and leave
+%% white notches where internal vlines cross the hline; hlines must
+%% therefore be emitted one column at a time.)
+\cs_new_protected:Npn \__fake_hcell_opt:nnn #1 #2 #3
+  {
+    \tl_clear:N \l__fake_h_opt_tl
+    \bool_lazy_and:nnT
+      { \int_compare_p:nNn {#1} = {#2} }
+      { \int_compare_p:nNn {#2} > { 1 } }
+      { \tl_set:Nn \l__fake_h_opt_tl { leftpos = \l__fake_pos_tl } }
+    \bool_lazy_and:nnT
+      { \int_compare_p:nNn {#1} = {#3} }
+      { \int_compare_p:nNn {#3} < { \int_use:c { c@colcount } } }
+      {
+        \tl_if_empty:NTF \l__fake_h_opt_tl
+          { \tl_set:Nn \l__fake_h_opt_tl { rightpos = \l__fake_pos_tl } }
+          { \tl_put_right:Nn \l__fake_h_opt_tl { , rightpos = \l__fake_pos_tl } }
+      }
+  }
+
+%% =====================================================================
+%% Fully expanded emission helpers
+%% =====================================================================
+\cs_new_protected:Npn \__fake_set_hline:nnn #1 #2 #3
+  {
+    \tl_set_eq:NN \l__fake_use_tl \l__fake_hopts_tl
+    \tl_if_empty:NF \l__fake_h_opt_tl
+      { \tl_put_right:Ne \l__fake_use_tl { , \l__fake_h_opt_tl } }
+    \use:e { \tblr_set_hline:nnnn {#1} {#2} {#3} { \l__fake_use_tl } }
+  }
+
+\cs_new_protected:Npn \__fake_set_vline:nnn #1 #2 #3
+  {
+    \use:e { \tblr_set_vline:nnnn {#1} {#2} {#3} { \l__fake_vopts_tl } }
+  }
+
+%% =====================================================================
+%% Sub-Grid Block Model Emission Engine
+%% =====================================================================
+\cs_new_protected:Npn \__fake_emit:
+  {
+    \bool_lazy_or:nnT
+      { ! \clist_if_empty_p:N \g__fake_row_clist }
+      { ! \clist_if_empty_p:N \g__fake_col_clist }
+      {
+        %% 0. Gutter width: public FakeSep key, default 2mm
+        %% (tabularray has a single rulesep governing BOTH orientations).
+        %% Stroke styles are probed per segment in \__fake_draw_block:nnnn
+        %% so that both the existence and the style of fake borders
+        %% follow the user's hline{...}/vline{...} specifications.
+        \tl_set:Ne \l__fake_sep_tl { \g__fake_sep_tl }
+        \tl_if_empty:NT \l__fake_sep_tl
+          { \tl_set:Nn \l__fake_sep_tl { 2mm } }
+        \__tblr_keys_gput:ne { rulesep } { \l__fake_sep_tl }
+
+        %% 1. Freeze the user's hline/vline coverage per (boundary,
+        %%    slot) into the snapshot props BEFORE any engine emission:
+        %%    pair-completion and suppression decisions must never read
+        %%    back the engine's own writes.
+        \prop_clear:N \l__fake_hsnap_prop
+        \int_step_inline:nn { \int_use:c { c@rowcount } + 1 }
+          {
+            \__fake_hsnap_slot:nn {##1} { 1 }
+            \__fake_hsnap_slot:nn {##1} { 2 }
+          }
+        \prop_clear:N \l__fake_vsnap_prop
+        \int_step_inline:nn { \int_use:c { c@colcount } + 1 }
+          {
+            \__fake_vsnap_slot:nn {##1} { 1 }
+            \__fake_vsnap_slot:nn {##1} { 2 }
+          }
+
+        %% 2. Expand and parse row indices (Z = rowcount, the last row)
+        \tl_set:Ne \l_tmpa_tl { \clist_use:Nn \g__fake_row_clist { , } }
+        \tl_if_empty:NF \l_tmpa_tl
+          {
+            \__fake_parse:nnN { \l_tmpa_tl } { \int_use:c { c@rowcount } } \g__fake_row_clist
+          }
+
+        %% 3. Expand and parse col indices (Z = colcount, the last column)
+        \tl_set:Ne \l_tmpb_tl { \clist_use:Nn \g__fake_col_clist { , } }
+        \tl_if_empty:NF \l_tmpb_tl
+          {
+            \__fake_parse:nnN { \l_tmpb_tl } { \int_use:c { c@colcount } } \g__fake_col_clist
+          }
+
+        %% 3.5 Endpoint fraction p = vstroke / (2*vstroke + rulesep).
+        %% The vline stroke width is probed from the first fake column
+        %% boundary that a vline spec actually covers (0.4pt is
+        %% tabularray's own default rule width when the spec sets no wd).
+        %% With heterogeneous vline widths the single fraction stays
+        %% approximate, exactly as in the previous global-reference design.
+        \tl_set:Nn \l__fake_vw_tl { 0.4pt }
+        \bool_set_false:N \l__fake_vw_done_bool
+        \clist_map_inline:Nn \g__fake_col_clist
+          {
+            \bool_if:NF \l__fake_vw_done_bool
+              {
+                \__fake_vprobe:nn {##1} { 1 }
+                \bool_if:NT \l__fake_vcovered_bool
+                  {
+                    \tl_if_empty:NF \l__fake_probe_wd_tl
+                      { \tl_set_eq:NN \l__fake_vw_tl \l__fake_probe_wd_tl }
+                    \bool_set_true:N \l__fake_vw_done_bool
+                  }
+              }
+          }
+        \tl_set:Ne \l__fake_pos_tl
+          {
+            \fp_eval:n
+              {
+                \dim_to_fp:n { \l__fake_vw_tl }
+                  / \dim_to_fp:n { \l__fake_vw_tl * 2 + \l__fake_sep_tl }
+              }
+          }
+
+        %% 4. Partition rows into bands: R_cut = sorted unique elements in [2, rowcount]
+        \seq_clear:N \l__fake_r_bounds_seq
+        \seq_put_right:Nn \l__fake_r_bounds_seq { 1 }
+        \clist_map_inline:Nn \g__fake_row_clist
+          {
+            \int_compare:nNnT {##1} > { 1 }
+              {
+                \int_compare:nNnT {##1} < { \int_eval:n { \int_use:c { c@rowcount } + 1 } }
+                  {
+                    \seq_if_in:NnF \l__fake_r_bounds_seq {##1}
+                      { \seq_put_right:Nn \l__fake_r_bounds_seq {##1} }
+                  }
+              }
+          }
+        \seq_put_right:Ne \l__fake_r_bounds_seq { \int_eval:n { \int_use:c { c@rowcount } + 1 } }
+        \seq_sort:Nn \l__fake_r_bounds_seq
+          {
+            \int_compare:nNnTF {##1} > {##2}
+              { \sort_return_swapped: } { \sort_return_same: }
+          }
+
+        %% 5. Partition cols into bands: C_cut = sorted unique elements in [2, colcount]
+        \seq_clear:N \l__fake_c_bounds_seq
+        \seq_put_right:Nn \l__fake_c_bounds_seq { 1 }
+        \clist_map_inline:Nn \g__fake_col_clist
+          {
+            \int_compare:nNnT {##1} > { 1 }
+              {
+                \int_compare:nNnT {##1} < { \int_eval:n { \int_use:c { c@colcount } + 1 } }
+                  {
+                    \seq_if_in:NnF \l__fake_c_bounds_seq {##1}
+                      { \seq_put_right:Nn \l__fake_c_bounds_seq {##1} }
+                  }
+              }
+          }
+        \seq_put_right:Ne \l__fake_c_bounds_seq { \int_eval:n { \int_use:c { c@colcount } + 1 } }
+        \seq_sort:Nn \l__fake_c_bounds_seq
+          {
+            \int_compare:nNnTF {##1} > {##2}
+              { \sort_return_swapped: } { \sort_return_same: }
+          }
+
+        %% 6. Draw every sub-block Block(p, q) = [r_start, r_end] x [c_start, c_end]
+        \int_step_inline:nn { \seq_count:N \l__fake_r_bounds_seq - 1 }
+          {
+            \int_set:Nn \l__fake_r_start_int { \seq_item:Nn \l__fake_r_bounds_seq {##1} }
+            \int_set:Nn \l__fake_r_end_int { \seq_item:Nn \l__fake_r_bounds_seq { ##1 + 1 } - 1 }
+
+            \int_step_inline:nn { \seq_count:N \l__fake_c_bounds_seq - 1 }
+              {
+                \int_set:Nn \l__fake_c_start_int { \seq_item:Nn \l__fake_c_bounds_seq {####1} }
+                \int_set:Nn \l__fake_c_end_int { \seq_item:Nn \l__fake_c_bounds_seq { ####1 + 1 } - 1 }
+
+                \__fake_draw_block:nnnn
+                  { \int_use:N \l__fake_r_start_int }
+                  { \int_use:N \l__fake_r_end_int }
+                  { \int_use:N \l__fake_c_start_int }
+                  { \int_use:N \l__fake_c_end_int }
+              }
+          }
+
+        %% 7. Band preservation: the white separation bands of fake
+        %%    rows/columns are a property of FakeRow/FakeCol themselves;
+        %%    line specs decide only whether strokes are drawn. For every
+        %%    fake cut whose stroke slots carry no LIVE entries at all
+        %%    (neither user-written nor engine-emitted), register
+        %%    zero-width strokes so the boundary keeps its
+        %%    stroke1 + rulesep + stroke2 layout with invisible rules.
+        \clist_map_inline:Nn \g__fake_row_clist
+          {
+            \bool_lazy_and:nnT
+              { \int_compare_p:nNn {##1} > { 1 } }
+              { \int_compare_p:nNn {##1} < { \int_use:c { c@rowcount } + 1 } }
+              {
+                \__fake_hslot_live_empty:nn {##1} { 1 }
+                \bool_if:NT \l__fake_slotempty_bool
+                  { \use:e { \tblr_set_hline:nnnn {##1} { 1 } { - } { wd = 0pt } } }
+                \__fake_hslot_live_empty:nn {##1} { 2 }
+                \bool_if:NT \l__fake_slotempty_bool
+                  { \use:e { \tblr_set_hline:nnnn {##1} { 2 } { - } { wd = 0pt } } }
+              }
+          }
+        \clist_map_inline:Nn \g__fake_col_clist
+          {
+            \bool_lazy_and:nnT
+              { \int_compare_p:nNn {##1} > { 1 } }
+              { \int_compare_p:nNn {##1} < { \int_use:c { c@colcount } + 1 } }
+              {
+                \__fake_vslot_live_empty:nn {##1} { 1 }
+                \bool_if:NT \l__fake_slotempty_bool
+                  { \use:e { \tblr_set_vline:nnnn {##1} { 1 } { - } { wd = 0pt } } }
+                \__fake_vslot_live_empty:nn {##1} { 2 }
+                \bool_if:NT \l__fake_slotempty_bool
+                  { \use:e { \tblr_set_vline:nnnn {##1} { 2 } { - } { wd = 0pt } } }
+              }
+          }
+      }
+  }
+
+%% =====================================================================
+%% #1: r_start, #2: r_end, #3: c_start, #4: c_end
+%% =====================================================================
+%% Each border segment is emitted only over the cells where the line
+%% specs have coverage for its stroke slot (own slot first, opposite
+%% slot as pair-completion fallback), both taken from the frozen user
+%% snapshot. Gutter strokes additionally drop cells adjacent to
+%% lineless cells and actively OVERWRITE those cells with zero width,
+%% because the user's own native entries (e.g. hline{2-Z}) would
+%% otherwise still render there. Styles are inherited from the matched
+%% slot entry. The white separation bands themselves are guaranteed by
+%% emission step 7.
+\cs_new_protected:Npn \__fake_draw_block:nnnn #1 #2 #3 #4
+  {
+    %% A. Top Border of Block: stroke 1 at the table top edge when the
+    %%    block starts at row 1, stroke 2 (below a row gutter)
+    %%    otherwise; gutter strokes skip cells below a lineless cell.
+    \int_set:Nn \l__fake_slot_int { \int_compare:nNnTF {#1} = { 1 } { 1 } { 2 } }
+    \__fake_hprobe:nn {#1} { \l__fake_slot_int }
+    \__fake_hpick:n { \l__fake_slot_int }
+    \clist_clear:N \l__fake_hbase_clist
+    \int_step_inline:nnnn {#3} {1} {#4}
+      {
+        \clist_if_in:NnT \l__fake_huse_clist {##1}
+          { \clist_put_right:Nn \l__fake_hbase_clist {##1} }
+      }
+    \int_compare:nNnT {#1} > { 1 }
+      { \__fake_hfilter_adj:n {#1} }
+    \__fake_span:nnn {#3} {#4} \l__fake_huse_clist
+    \clist_clear:N \l__fake_hrem_clist
+    \clist_map_inline:Nn \l__fake_hbase_clist
+      {
+        \clist_if_in:NnF \l__fake_huse_clist {##1}
+          { \clist_put_right:Nn \l__fake_hrem_clist {##1} }
+      }
+    \clist_if_empty:NF \l__fake_hrem_clist
+      {
+        \use:e
+          {
+            \tblr_set_hline:nnnn {#1} { \int_use:N \l__fake_slot_int }
+              { \clist_use:Nn \l__fake_hrem_clist { , } } { wd = 0pt }
+          }
+      }
+    \int_step_inline:nnnn {#3} {1} {#4}
+      {
+        \clist_if_in:NnT \l__fake_huse_clist {##1}
+          {
+            \__fake_hcell_opt:nnn {##1} {#3} {#4}
+            \__fake_set_hline:nnn {#1} { \int_use:N \l__fake_slot_int } {##1}
+          }
+      }
+
+    %% B. Bottom Border of Block: stroke 1 of boundary #2+1 (the upper
+    %%    stroke of the row gutter below the block, or the table bottom
+    %%    edge); gutter strokes skip cells above a lineless cell.
+    \int_set:Nn \l__fake_bnd_int { #2 + 1 }
+    \__fake_hprobe:nn { \int_use:N \l__fake_bnd_int } { 1 }
+    \__fake_hpick:n { 1 }
+    \clist_clear:N \l__fake_hbase_clist
+    \int_step_inline:nnnn {#3} {1} {#4}
+      {
+        \clist_if_in:NnT \l__fake_huse_clist {##1}
+          { \clist_put_right:Nn \l__fake_hbase_clist {##1} }
+      }
+    \int_compare:nNnT {#2} < { \int_use:c { c@rowcount } }
+      { \__fake_hfilter_adj:n {#2} }
+    \__fake_span:nnn {#3} {#4} \l__fake_huse_clist
+    \clist_clear:N \l__fake_hrem_clist
+    \clist_map_inline:Nn \l__fake_hbase_clist
+      {
+        \clist_if_in:NnF \l__fake_huse_clist {##1}
+          { \clist_put_right:Nn \l__fake_hrem_clist {##1} }
+      }
+    \clist_if_empty:NF \l__fake_hrem_clist
+      {
+        \use:e
+          {
+            \tblr_set_hline:nnnn { \int_use:N \l__fake_bnd_int } { 1 }
+              { \clist_use:Nn \l__fake_hrem_clist { , } } { wd = 0pt }
+          }
+      }
+    \int_step_inline:nnnn {#3} {1} {#4}
+      {
+        \clist_if_in:NnT \l__fake_huse_clist {##1}
+          {
+            \__fake_hcell_opt:nnn {##1} {#3} {#4}
+            \__fake_set_hline:nnn { \int_use:N \l__fake_bnd_int } { 1 } {##1}
+          }
+      }
+
+    %% C. Inner Horizontal Lines: re-emitted with endpoint trimming at
+    %%    fake column boundaries, over each boundary's covered cells.
+    \int_step_inline:nnnn { #1 + 1 } { 1 } { #2 }
+      {
+        \__fake_hprobe:nn {##1} { 1 }
+        \__fake_hpick:n { 1 }
+        \int_step_inline:nnnn {#3} {1} {#4}
+          {
+            \clist_if_in:NnT \l__fake_huse_clist {####1}
+              {
+                \__fake_hcell_opt:nnn {####1} {#3} {#4}
+                \__fake_set_hline:nnn {##1} { 1 } {####1}
+              }
+          }
+      }
+
+    %% D. Left Border of Block: stroke 1 at the table left edge when the
+    %%    block starts at column 1, stroke 2 (right of a column gutter)
+    %%    otherwise; gutter strokes skip cells right of a lineless cell.
+    \int_set:Nn \l__fake_slot_int { \int_compare:nNnTF {#3} = { 1 } { 1 } { 2 } }
+    \__fake_vprobe:nn {#3} { \l__fake_slot_int }
+    \__fake_vpick:n { \l__fake_slot_int }
+    \clist_clear:N \l__fake_vbase_clist
+    \int_step_inline:nnnn {#1} {1} {#2}
+      {
+        \clist_if_in:NnT \l__fake_vuse_clist {##1}
+          { \clist_put_right:Nn \l__fake_vbase_clist {##1} }
+      }
+    \int_compare:nNnT {#3} > { 1 }
+      { \__fake_vfilter_adj:n {#3} }
+    \__fake_span:nnn {#1} {#2} \l__fake_vuse_clist
+    \clist_clear:N \l__fake_vrem_clist
+    \clist_map_inline:Nn \l__fake_vbase_clist
+      {
+        \clist_if_in:NnF \l__fake_vuse_clist {##1}
+          { \clist_put_right:Nn \l__fake_vrem_clist {##1} }
+      }
+    \clist_if_empty:NF \l__fake_vrem_clist
+      {
+        \use:e
+          {
+            \tblr_set_vline:nnnn {#3} { \int_use:N \l__fake_slot_int }
+              { \clist_use:Nn \l__fake_vrem_clist { , } } { wd = 0pt }
+          }
+      }
+    \tl_if_empty:NF \l__fake_range_tl
+      { \__fake_set_vline:nnn {#3} { \int_use:N \l__fake_slot_int } { \l__fake_range_tl } }
+
+    %% E. Right Border of Block: stroke 1 of boundary #4+1 (the left
+    %%    stroke of the column gutter right of the block, or the table
+    %%    right edge); gutter strokes skip cells left of a lineless cell.
+    \int_set:Nn \l__fake_bnd_int { #4 + 1 }
+    \__fake_vprobe:nn { \int_use:N \l__fake_bnd_int } { 1 }
+    \__fake_vpick:n { 1 }
+    \clist_clear:N \l__fake_vbase_clist
+    \int_step_inline:nnnn {#1} {1} {#2}
+      {
+        \clist_if_in:NnT \l__fake_vuse_clist {##1}
+          { \clist_put_right:Nn \l__fake_vbase_clist {##1} }
+      }
+    \int_compare:nNnT {#4} < { \int_use:c { c@colcount } }
+      { \__fake_vfilter_adj:n {#4} }
+    \__fake_span:nnn {#1} {#2} \l__fake_vuse_clist
+    \clist_clear:N \l__fake_vrem_clist
+    \clist_map_inline:Nn \l__fake_vbase_clist
+      {
+        \clist_if_in:NnF \l__fake_vuse_clist {##1}
+          { \clist_put_right:Nn \l__fake_vrem_clist {##1} }
+      }
+    \clist_if_empty:NF \l__fake_vrem_clist
+      {
+        \use:e
+          {
+            \tblr_set_vline:nnnn { \int_use:N \l__fake_bnd_int } { 1 }
+              { \clist_use:Nn \l__fake_vrem_clist { , } } { wd = 0pt }
+          }
+      }
+    \tl_if_empty:NF \l__fake_range_tl
+      { \__fake_set_vline:nnn { \int_use:N \l__fake_bnd_int } { 1 } { \l__fake_range_tl } }
+
+    %% F. Inner Vertical Lines: over each boundary's covered rows.
+    \int_step_inline:nnnn { #3 + 1 } { 1 } { #4 }
+      {
+        \__fake_vprobe:nn {##1} { 1 }
+        \__fake_vpick:n { 1 }
+        \__fake_span:nnn {#1} {#2} \l__fake_vuse_clist
+        \tl_if_empty:NF \l__fake_range_tl
+          { \__fake_set_vline:nnn {##1} { 1 } { \l__fake_range_tl } }
+      }
+  }
+
+%% Declare keys: indices + gutter width (FakeSep, default 2mm;
+%% tabularray's single rulesep governs both orientations)
+\DeclareTblrKeys{ table/inner }
+  {
+    FakeRow .code:n =
+      {
+        \clist_put_right:Nn \g__fake_row_clist {#1}
+      },
+    FakeCol .code:n =
+      {
+        \clist_put_right:Nn \g__fake_col_clist {#1}
+      },
+    FakeSep .code:n =
+      {
+        \tl_gset:Nn \g__fake_sep_tl {#1}
+      }
+  }
+
+%% Hook into tabularray execution cycle to clear state and emit blocks
+\cs_new_protected:Npn \__fake_init:
+  {
+    \clist_gclear:N \g__fake_row_clist
+    \clist_gclear:N \g__fake_col_clist
+    \tl_gclear:N \g__fake_sep_tl
+  }
+
+\AddToTblrHook { trial/before } { \__fake_init: }
+
+%% Intercept \__tblr_parse_table_spec:n to emit fake row/col blocks
+\cs_new_eq:NN \__fake_orig_parse_table_spec:n \__tblr_parse_table_spec:n
+\cs_set_protected:Npn \__tblr_parse_table_spec:n #1
+  {
+    \__fake_orig_parse_table_spec:n {#1}
+    \__fake_emit:
+  }
+
+\ExplSyntaxOff

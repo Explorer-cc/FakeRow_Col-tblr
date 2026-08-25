@@ -1,0 +1,32 @@
+\documentclass{article}
+\usepackage{fourier}
+\usepackage{xcolor}
+\usepackage{tabularray}
+
+\input{tblr-fake.tex}
+
+\begin{document}
+
+\begin{tblr}{
+    colspec = {*{7}{c}},
+    stretch = 0,
+    colsep = 0pt,
+    rowsep = 0pt,
+    rows = {ht=1cm,font=\Large},
+    columns = {wd=1cm},
+    cells = {mode=math,halign=c},
+    hline{2-Z} = {2pt}, hline{1} = {2-Z}{2pt},
+    vline{2-Z} = {2pt}, vline{1} = {2-Z}{2pt},
+    FakeRow={2}, FakeCol={2},
+    cell{2}{2} = {magenta}
+}
+      & e    & r    & r^2  & f    & fr^2 & fr   \\
+e     & e    & r    & r^2  & f    & fr^2 & fr   \\
+r     & r    & r^2  & e    & fr^2 & fr   & f    \\
+r^2   & r^2  & e    & r    & fr   & f    & fr^2 \\
+f     & f    & fr   & fr^2 & e    & r^2  & r    \\
+fr^2  & fr^2 & f    & fr   & r    & e    & r^2  \\
+fr    & fr   & fr^2 & f    & r^2  & r    & e
+\end{tblr}
+
+\end{document}
